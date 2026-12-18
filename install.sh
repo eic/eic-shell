@@ -95,6 +95,61 @@ echo "Setting up development environment for eicweb/$CONTAINER:$VERSION"
 
 mkdir -p $PREFIX/local/lib || exit 1
 
+## Return non-zero if $1 is not a complete SIF image, e.g. when it was truncated
+## because the disk filled up. The file must extend to the end of the last data
+## object in its descriptor table ('inspect' does not notice a truncated squashfs).
+## Only checked when this apptainer/singularity supports 'sif list'.
+function check_sif() {
+  local size end list
+  [ -f "$1" ] || { echo "ERROR: $1 not found"; return 1; }
+  size=$(wc -c < "$1") || return 1
+  if ! list=$($SINGULARITY sif list "$1" 2>&1); then
+    if $SINGULARITY sif list --help > /dev/null 2>&1; then
+      echo "ERROR: $1 is not a valid SIF image"
+      return 1
+    fi
+    return 0
+  fi
+  end=$(echo "$list" | awk -F'|' '$4 ~ /^ *[0-9]+-[0-9]+/ { split($4, p, "-"); if (p[2] + 0 > max) max = p[2] + 0 } END { print max + 0 }')
+  if [ "${end:-0}" -gt "$size" ]; then
+    echo "ERROR: $1 is truncated ($size of $end bytes)"
+    return 1
+  fi
+}
+
+## Move image $1 to $2 by way of a temporary file next to $2, so that a move that
+## fails part way (e.g. across filesystems onto a full disk) never leaves a partial
+## image at $2, and an existing image at $2 is only replaced by a complete one.
+function deploy_image() {
+  local tmp="$2.tmp.$$" check=check_sif
+  ## no SIF check for the .simg images of singularity 2
+  [ "${2%.sif}" != "$2" ] || check=true
+  if ! mv -f "$1" "$tmp" || ! chmod +x "$tmp" || ! $check "$tmp" || ! mv -f "$tmp" "$2"; then
+    rm -f "$tmp"
+    echo "ERROR: unable to deploy image to $2 (is the disk full?)"
+    return 1
+  fi
+}
+
+## Install the launcher written to $1 as eic-shell: one rename, so that a failed
+## write never leaves a truncated eic-shell, and an eic-shell that is running
+## (e.g. during --upgrade) is not modified underneath itself.
+function install_launcher() {
+  if ! chmod +x "$1" || ! mv -f "$1" eic-shell; then
+    rm -f "$1"
+    echo "ERROR: unable to create eic-shell in $PWD (is the disk full?)"
+    exit 1
+  fi
+  echo " - Created custom eic-shell excecutable"
+}
+
+## Report a failed write of the launcher to $1 and exit
+function launcher_write_failed() {
+  rm -f "$1"
+  echo "ERROR: unable to write eic-shell in $PWD (is the disk full?)"
+  exit 1
+}
+
 function install_singularity() {
   SINGULARITY=
   ## check for an apptainer install
@@ -152,9 +207,12 @@ function install_singularity() {
       echo "Attempting last-resort singularity pull for old image"
       echo "This may take a few minutes..."
       INSIF=`basename ${SIF}`
-      singularity pull --name "${INSIF}" docker://eicweb/$CONTAINER:$VERSION
-      mv ${INSIF} $SIF
-      chmod +x ${SIF}
+      singularity pull --name "${INSIF}" docker://eicweb/$CONTAINER:$VERSION || {
+        rm -f ${INSIF}
+        echo "ERROR: singularity pull failed (is the disk full?)"
+        exit 1
+      }
+      deploy_image ${INSIF} $SIF || exit 1
       unset INSIF
     fi
   ## we are in sane territory, yay!
@@ -177,14 +235,23 @@ function install_singularity() {
     else
       ## get the python installer and run the old-style install
       ## work in temp directory
-      tmp_dir=$(mktemp -d -t ci-XXXXXXXXXX)
+      tmp_dir=$(mktemp -d -t ci-XXXXXXXXXX) || exit 1
       pushd $tmp_dir
-      wget https://eic.github.io/eic-shell/install.py
-      chmod +x install.py
-      ./install.py -f -c $CONTAINER -v $VERSION .
       INSIF=lib/`basename ${SIF}`
-      mv $INSIF $SIF
-      chmod +x ${SIF}
+      if ! wget https://eic.github.io/eic-shell/install.py \
+        || ! chmod +x install.py \
+        || ! ./install.py -f -c $CONTAINER -v $VERSION . \
+        || ! check_sif $INSIF; then
+        popd
+        rm -rf $tmp_dir
+        echo "ERROR: failed to download the ${CONTAINER}:${VERSION} image (is the disk full?)"
+        exit 1
+      fi
+      if ! deploy_image $tmp_dir/$INSIF $SIF; then
+        popd
+        rm -rf $tmp_dir
+        exit 1
+      fi
       ## cleanup
       popd
       rm -rf $tmp_dir
@@ -193,9 +260,11 @@ function install_singularity() {
   fi
 
   echo $SIF
-  ls $SIF 2>&1 > /dev/null && GOOD_SIF=1 
-  if [ -z "$SIF" -o -z "$GOOD_SIF" ]; then
+  if [ -z "$SIF" ] || [ ! -e "$SIF" ]; then
     echo "ERROR: no singularity image found"
+    exit 1
+  elif [ -f "$SIF" ] && [ "${SIF%.sif}" != "$SIF" ] && ! check_sif "$SIF"; then
+    echo "ERROR: singularity image $SIF is damaged, please remove it and reinstall"
     exit 1
   else
     echo " - Deployed ${CONTAINER} image: $SIF"
@@ -221,7 +290,8 @@ function install_singularity() {
 
   ## create a new top-level eic-shell launcher script
   ## that sets the EIC_SHELL_PREFIX and then starts apptainer/singularity
-cat << EOF > eic-shell
+  LAUNCHER=eic-shell.tmp.$$
+cat << EOF > $LAUNCHER || launcher_write_failed $LAUNCHER
 #!/bin/bash
 
 ## capture environment setup for upgrades
@@ -320,8 +390,15 @@ if [ ! -z \${UPGRADE} ]; then
   if [ ! -z \${DISABLE_CVMFS_USAGE} ]; then
     FLAGS="\${FLAGS} --no-cvmfs"
   fi
-  curl -L https://github.com/eic/eic-shell/raw/main/install.sh \
-    | bash -s -- \${FLAGS}
+  ## download the installer completely before running it, and propagate its exit status
+  INSTALLER=\$(curl -fsSL https://github.com/eic/eic-shell/raw/main/install.sh) || {
+    echo "ERROR: unable to download install.sh, eic-shell upgrade failed"
+    exit 1
+  }
+  bash -c "\${INSTALLER}" install.sh \${FLAGS} || {
+    echo "ERROR: eic-shell upgrade failed"
+    exit 1
+  }
   echo "eic-shell upgrade sucessful"
   exit 0
 fi
@@ -342,9 +419,7 @@ else
 fi
 EOF
 
-  chmod +x eic-shell
-
-  echo " - Created custom eic-shell excecutable"
+  install_launcher $LAUNCHER
 }
 
 function install_docker() {
@@ -352,6 +427,7 @@ function install_docker() {
   DOCKER=$(which docker)
   if [ -z ${DOCKER} ]; then
     echo "ERROR: no docker install found, docker is required for the docker-based install"
+    exit 1
   fi
   echo " - Found docker at ${DOCKER}"
 
@@ -359,7 +435,10 @@ function install_docker() {
   if [ -n "${EIC_SHELL_SKIP_PULL:-}" ] && docker image inspect ${IMG} >/dev/null 2>&1; then
     echo " - Using existing image ${IMG}"
   else
-    docker pull ${IMG}
+    docker pull ${IMG} || {
+      echo "ERROR: docker pull ${IMG} failed (is the disk full?)"
+      exit 1
+    }
   fi
   echo " - Deployed ${CONTAINER} image: ${IMG}"
 
@@ -389,7 +468,8 @@ function install_docker() {
 
   ## create a new top-level eic-shell launcher script
   ## that sets the EIC_SHELL_PREFIX and then starts docker
-cat << EOF > eic-shell
+  LAUNCHER=eic-shell.tmp.$$
+cat << EOF > $LAUNCHER || launcher_write_failed $LAUNCHER
 #!/bin/bash
 
 ## capture environment setup for upgrades
@@ -458,33 +538,37 @@ if [ ! -z \${UPGRADE} ]; then
 fi
 EOF
 
+  ## append the rest, stopping at the first failed write (not using || here, as that disables set -e)
+  (
+  set -e
   if [ `uname -s` = 'Darwin' ]; then
-      echo 'if [ ! ${NOX} ]; then' >> eic-shell
-      echo ' nolisten=`defaults find nolisten_tcp | grep nolisten | head -n 1 | awk ' "'{print" '$3}'"'" '|cut -b 1 `' >> eic-shell
-      echo ' [[ $nolisten -ne 0 ]] && echo "For X support: In XQuartz settings --> Security --> enable \"Allow connections from network clients\" and restart (should be only once)." >&2' >> eic-shell
+      echo 'if [ ! ${NOX} ]; then' >> $LAUNCHER
+      echo ' nolisten=`defaults find nolisten_tcp | grep nolisten | head -n 1 | awk ' "'{print" '$3}'"'" '|cut -b 1 `' >> $LAUNCHER
+      echo ' [[ $nolisten -ne 0 ]] && echo "For X support: In XQuartz settings --> Security --> enable \"Allow connections from network clients\" and restart (should be only once)." >&2' >> $LAUNCHER
       ## getting the following single and double quotes, escapes and backticks right was a nightmare
       ## But with a heredoc it was worse
-      echo '  xhost +localhost >&2' >> eic-shell
-      echo '  dispnum=`ps -e |grep Xquartz | grep listen | grep -v xinit |awk ' "'{print" '$5}'"'" '`' >> eic-shell
-      echo '  XSTUFF="-e DISPLAY=host.docker.internal${dispnum} -v /tmp/.X11-unix:/tmp/.X11-unix"' >> eic-shell
-      echo 'fi' >> eic-shell
+      echo '  xhost +localhost >&2' >> $LAUNCHER
+      echo '  dispnum=`ps -e |grep Xquartz | grep listen | grep -v xinit |awk ' "'{print" '$5}'"'" '`' >> $LAUNCHER
+      echo '  XSTUFF="-e DISPLAY=host.docker.internal${dispnum} -v /tmp/.X11-unix:/tmp/.X11-unix"' >> $LAUNCHER
+      echo 'fi' >> $LAUNCHER
   fi
   ## -it on a terminal; -i for piped stdin; none for captured output (-t adds CRLF, -i blocks)
-  echo 'STDIO=; [ -t 0 ] || STDIO=-i; [ -t 0 ] && [ -t 1 ] && STDIO=-it' >> eic-shell
-  echo 'if [ $# -eq 0 ]; then' >> eic-shell
-  echo "  exec docker run $PLATFORM_FLAG \${DOCKER_OPTIONS:-} $MOUNT \$XSTUFF -w=$PWD \$STDIO --rm -e EIC_SHELL_PREFIX=$PREFIX/local $IMG eic-shell" >> eic-shell
-  echo 'else' >> eic-shell
-  echo '  ## In existing container images, /opt/local/bin/eic-shell executes '\''exec bash -c "$@"\'\'',' >> eic-shell
-  echo '  ## which drops trailing arguments for multi-argument commands (e.g. eic-shell -- cmake --build ...).' >> eic-shell
-  echo '  ## To maintain compatibility with existing and older images, we initialize the environment' >> eic-shell
-  echo '  ## (. /etc/eic-env.sh from eic/containers) and dispatch directly:' >> eic-shell
-  echo '  ## evaluate single-string commands via eval, or execute multi-token argument lists verbatim.' >> eic-shell
-  echo '  ## Note: keep in sync with containers/eic/eic-shell in eic/containers (see eic/containers#519).' >> eic-shell
-  echo "  exec docker run $PLATFORM_FLAG \${DOCKER_OPTIONS:-} $MOUNT \$XSTUFF -w=$PWD \$STDIO --rm -e EIC_SHELL_PREFIX=$PREFIX/local $IMG bash --norc --noprofile -c '. /etc/eic-env.sh && if [ \$# -eq 1 ]; then eval \"\$1\"; else \"\$@\"; fi' -- \"\$@\"" >> eic-shell
-  echo 'fi' >> eic-shell
+  echo 'STDIO=; [ -t 0 ] || STDIO=-i; [ -t 0 ] && [ -t 1 ] && STDIO=-it' >> $LAUNCHER
+  echo 'if [ $# -eq 0 ]; then' >> $LAUNCHER
+  echo "  exec docker run $PLATFORM_FLAG \${DOCKER_OPTIONS:-} $MOUNT \$XSTUFF -w=$PWD \$STDIO --rm -e EIC_SHELL_PREFIX=$PREFIX/local $IMG eic-shell" >> $LAUNCHER
+  echo 'else' >> $LAUNCHER
+  echo '  ## In existing container images, /opt/local/bin/eic-shell executes '\''exec bash -c "$@"\'\'',' >> $LAUNCHER
+  echo '  ## which drops trailing arguments for multi-argument commands (e.g. eic-shell -- cmake --build ...).' >> $LAUNCHER
+  echo '  ## To maintain compatibility with existing and older images, we initialize the environment' >> $LAUNCHER
+  echo '  ## (. /etc/eic-env.sh from eic/containers) and dispatch directly:' >> $LAUNCHER
+  echo '  ## evaluate single-string commands via eval, or execute multi-token argument lists verbatim.' >> $LAUNCHER
+  echo '  ## Note: keep in sync with containers/eic/eic-shell in eic/containers (see eic/containers#519).' >> $LAUNCHER
+  echo "  exec docker run $PLATFORM_FLAG \${DOCKER_OPTIONS:-} $MOUNT \$XSTUFF -w=$PWD \$STDIO --rm -e EIC_SHELL_PREFIX=$PREFIX/local $IMG bash --norc --noprofile -c '. /etc/eic-env.sh && if [ \$# -eq 1 ]; then eval \"\$1\"; else \"\$@\"; fi' -- \"\$@\"" >> $LAUNCHER
+  echo 'fi' >> $LAUNCHER
+  )
+  [ $? -eq 0 ] || launcher_write_failed $LAUNCHER
 
-  chmod +x eic-shell
-  echo " - Created custom eic-shell excecutable"
+  install_launcher $LAUNCHER
 }
 
 ## detect OS

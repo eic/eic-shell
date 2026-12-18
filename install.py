@@ -303,17 +303,25 @@ if __name__ == "__main__":
         url = CONTAINER_URL.format(ref=version_gitlab, img=img, job=build_job)
         print('Downloading container from:', url)
         print('Destination:', container)
+        ## download into a staging file next to the destination, and only replace
+        ## an existing container once the download has succeeded (e.g. not on a full disk)
+        staging = '{}/.partial-{}'.format(libdir, os.path.basename(container))
         try:
-            urllib.request.urlretrieve(url, container)
-        except:
-            print('WARNING: failed to retrieve container artifact')
+            urllib.request.urlretrieve(url, staging)
+        except Exception as e:
+            print('WARNING: failed to retrieve container artifact:', e)
+            if os.path.exists(staging):
+                os.remove(staging)
             print('Attempting alternative download from docker registry')
-            cmd = ['singularity pull', '--force', container, DOCKER_REF.format(img=img, tag=version_docker)]
+            cmd = ['singularity pull', '--force', staging, DOCKER_REF.format(img=img, tag=version_docker)]
             cmd = ' '.join(cmd)
             print('Executing:', cmd)
             err = os.system(cmd)
             if err:
+                if os.path.exists(staging):
+                    os.remove(staging)
                 raise ContainerDownloadError()
+        os.replace(staging, container)
     else:
         print('WARNING: Container found at', container)
         print(' ---> run with -f to force a re-download')
