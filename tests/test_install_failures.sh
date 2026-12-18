@@ -123,7 +123,10 @@ expect_failure() {
   grep -q "upgrade sucessful\|setup succesfull" "$LOG" && why="$why reported success;"
   [ "$(sum "$prefix/$SIF_NAME")" = "$sif_before" ] || why="$why image changed;"
   [ "$(sum "$prefix/eic-shell")" = "$launcher_before" ] || why="$why eic-shell changed;"
-  ls "$prefix"/eic-shell.tmp.* "$prefix"/local/lib/*.tmp.* > /dev/null 2>&1 && why="$why temporary file left;"
+  local f
+  for f in "$prefix"/eic-shell.tmp.* "$prefix"/local/lib/*.tmp.*; do
+    [ -e "$f" ] && why="$why temporary file left: $f;"
+  done
   [ -z "$why" ]
   result "$desc" $? "($why see below)"
   [ -z "$why" ] || sed 's/^/       /' "$LOG"
@@ -208,7 +211,7 @@ if unshare -rm true 2> /dev/null; then
       rc=0; "$@" > "$dir.log" 2>&1 || rc=$?
       s1=$( [ -e local/lib/eic_xl-nightly.sif ] && cksum < local/lib/eic_xl-nightly.sif || echo none)
       l1=$( [ -e eic-shell ] && cksum < eic-shell || echo none)
-      tmp=$(ls eic-shell.tmp.* local/lib/*.tmp.* 2> /dev/null)
+      tmp=$(for f in eic-shell.tmp.* local/lib/*.tmp.*; do [ -e "$f" ] && echo "$f"; done)
       echo "RC=$rc"
       [ "$s0" = "$s1" ] || echo "image changed: $s0 -> $s1"
       [ "$l0" = "$l1" ] || echo "eic-shell changed: $l0 -> $l1"
@@ -220,7 +223,8 @@ if unshare -rm true 2> /dev/null; then
   ## check_full <desc> <output of full_prefix> <log>: failed, and nothing changed
   check_full() {
     local desc=$1 out=$2 log=$3 ok=1
-    [ "$(echo "$out" | head -1)" != "RC=0" ] && [ "$(echo "$out" | wc -l)" -eq 1 ] && ok=0
+    ## exactly one line, a non-zero RC= record (empty output means the scenario did not run)
+    echo "$out" | head -1 | grep -qx 'RC=[1-9][0-9]*' && [ "$(echo "$out" | wc -l)" -eq 1 ] && ok=0
     result "$desc" $ok "($(echo "$out" | tr '\n' ';') see below)"
     [ $ok -eq 0 ] || sed 's/^/       /' "$log"
   }
