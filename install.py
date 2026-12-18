@@ -305,14 +305,19 @@ if __name__ == "__main__":
         print('Destination:', container)
         try:
             urllib.request.urlretrieve(url, container)
-        except:
-            print('WARNING: failed to retrieve container artifact')
+        except Exception as e:
+            print('WARNING: failed to retrieve container artifact:', e)
+            ## do not leave a partial download behind (e.g. on a full disk)
+            if os.path.exists(container):
+                os.remove(container)
             print('Attempting alternative download from docker registry')
             cmd = ['singularity pull', '--force', container, DOCKER_REF.format(img=img, tag=version_docker)]
             cmd = ' '.join(cmd)
             print('Executing:', cmd)
             err = os.system(cmd)
             if err:
+                if os.path.exists(container):
+                    os.remove(container)
                 raise ContainerDownloadError()
     else:
         print('WARNING: Container found at', container)

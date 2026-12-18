@@ -60,6 +60,30 @@ jobs:
         run: |
           tests/test_eic_shell.sh test-apptainer-env/eic-shell
 
+      - name: Install eic-shell with a truncated image fails (Apptainer mode)
+        run: |
+          mkdir -p test-truncated-env/.gitlab-ci
+          head -c 1000000 test-apptainer-env/.gitlab-ci/test-latest.sif > test-truncated-env/.gitlab-ci/test-latest.sif
+          if ./install.sh -o local -c test -v latest -p "$PWD/test-truncated-env" -n; then
+            echo "ERROR: install.sh accepted a truncated image"
+            exit 1
+          fi
+
+  test-install-failures:
+    name: Test install failure handling
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Allow unprivileged user namespaces (for the full-disk scenarios)
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Run install failure tests
+        run: |
+          tests/test_install_failures.sh
+
   test-real-image:
     name: Test with real eicweb/eic_xl image
     runs-on: ubuntu-latest
