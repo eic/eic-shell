@@ -173,6 +173,23 @@ run_test_output_match "interactive pipe test" "Pipe commands on stdin to interac
 run_test "Environment setup sourced (/etc/eic-env.sh)" \
   "$EIC_SHELL" -- bash -c "test -f /etc/eic-env.sh"
 
+# 18-20. Bind paths from the environment (Apptainer/Singularity launcher only)
+if grep -q SINGULARITY_BINDPATH "$EIC_SHELL"; then
+  BIND_DIR=$(mktemp -d)
+  echo "bind path test" > "$BIND_DIR/marker"
+
+  run_test_output_match "bind path test" "Bind path from SINGULARITY_BINDPATH" \
+    env SINGULARITY_BINDPATH="$BIND_DIR:/mnt" "$EIC_SHELL" -- cat /mnt/marker
+
+  run_test_output_match "bind path test" "Bind path from APPTAINER_BINDPATH" \
+    env APPTAINER_BINDPATH="$BIND_DIR:/mnt" "$EIC_SHELL" -- cat /mnt/marker
+
+  run_test_output_match "bind path test" "Same bind path in both variables" \
+    env APPTAINER_BINDPATH="$BIND_DIR:/mnt" SINGULARITY_BINDPATH="$BIND_DIR:/mnt" "$EIC_SHELL" -- cat /mnt/marker
+
+  rm -rf "$BIND_DIR"
+fi
+
 echo "=================================================="
 echo "Summary: $PASSED passed, $FAILED failed out of $((PASSED + FAILED)) tests"
 echo "=================================================="
