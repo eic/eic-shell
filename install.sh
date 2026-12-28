@@ -247,6 +247,7 @@ function print_the_help {
   echo "ENVIRONMENT VARIABLES:"
   echo "          SINGULARITY        Path to the singularity executable (D: detected during installation)"
   echo "          SINGULARITY_OPTIONS  Additional options to pass to singularity exec (D: none)"
+  echo "          APPTAINER_BINDPATH   Additional bind paths, comma-separated src[:dest[:opts]] (D: none)"
   echo ""
   echo "EXAMPLES: "
   echo "  - Start an interactive shell: ./eic-shell" 
@@ -255,6 +256,7 @@ function print_the_help {
   echo "  - Execute a single command:   ./eic-shell -- <COMMAND>"
   echo "  - Use custom singularity:     SINGULARITY=/path/to/singularity ./eic-shell"
   echo "  - Pass singularity options:   SINGULARITY_OPTIONS='--nv' ./eic-shell"
+  echo "  - Bind an extra directory:    APPTAINER_BINDPATH=/data:/mnt ./eic-shell"
   echo ""
   exit
 }
@@ -327,8 +329,18 @@ if [ ! -z \${UPGRADE} ]; then
 fi
 
 export EIC_SHELL_PREFIX=$PREFIX/local
-export APPTAINER_BINDPATH=$BINDPATH
-export SINGULARITY_BINDPATH=$BINDPATH
+## bind paths: those determined at installation, and those in the environment
+## when eic-shell is started (APPTAINER_BINDPATH, SINGULARITY_BINDPATH)
+BINDPATH="$BINDPATH"
+IFS=, read -r -a RUNTIME_BINDPATH <<< "\${APPTAINER_BINDPATH:-},\${SINGULARITY_BINDPATH:-}"
+for path in "\${RUNTIME_BINDPATH[@]}"; do
+  ## only add each entry once
+  if [ -n "\$path" ] && [[ ",\$BINDPATH," != *,"\$path",* ]]; then
+    BINDPATH="\${BINDPATH:+\$BINDPATH,}\$path"
+  fi
+done
+export APPTAINER_BINDPATH="\$BINDPATH"
+export SINGULARITY_BINDPATH="\$BINDPATH"
 if [ \$# -eq 0 ]; then
   exec \${SINGULARITY:-$SINGULARITY} exec \${SINGULARITY_OPTIONS:-} \${SIF:-$SIF} eic-shell
 else
