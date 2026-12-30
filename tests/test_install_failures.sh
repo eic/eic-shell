@@ -120,7 +120,7 @@ expect_failure() {
   run_in "$prefix" "$@"
   local why=""
   [ "$RC" -ne 0 ] || why="exit code 0;"
-  grep -q "upgrade sucessful\|setup succesfull" "$LOG" && why="$why reported success;"
+  grep -q "upgrade successful\|setup successful" "$LOG" && why="$why reported success;"
   [ "$(sum "$prefix/$SIF_NAME")" = "$sif_before" ] || why="$why image changed;"
   [ "$(sum "$prefix/eic-shell")" = "$launcher_before" ] || why="$why eic-shell changed;"
   local f
@@ -145,7 +145,7 @@ result "Successful install exits 0 with image and launcher" $? "(exit $RC)"
 
 # 2. control: a successful upgrade exits 0
 run_in "$WORK/ok" ./eic-shell --upgrade
-[ "$RC" -eq 0 ] && grep -q "upgrade sucessful" "$LOG"
+[ "$RC" -eq 0 ] && grep -q "upgrade successful" "$LOG"
 result "Successful eic-shell --upgrade exits 0" $? "(exit $RC)"
 
 # 3. new install, pull fails on a full disk
@@ -216,7 +216,7 @@ if unshare -rm true 2> /dev/null; then
       [ "$s0" = "$s1" ] || echo "image changed: $s0 -> $s1"
       [ "$l0" = "$l1" ] || echo "eic-shell changed: $l0 -> $l1"
       [ -z "$tmp" ] || echo "temporary file left: $tmp"
-      grep -q "setup succesfull" "$dir.log" && echo "reported success"
+      grep -q "setup successful" "$dir.log" && echo "reported success"
       true
     ' bash "$dir" "$setup" "$@"
   }
