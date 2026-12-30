@@ -140,7 +140,7 @@ function install_launcher() {
     echo "ERROR: unable to create eic-shell in $PWD (is the disk full?)"
     exit 1
   fi
-  echo " - Created custom eic-shell excecutable"
+  echo " - Created custom eic-shell executable"
 }
 
 ## Report a failed write of the launcher to $1 and exit
@@ -401,7 +401,7 @@ if [ ! -z \${UPGRADE} ]; then
     echo "ERROR: eic-shell upgrade failed"
     exit 1
   }
-  echo "eic-shell upgrade sucessful"
+  echo "eic-shell upgrade successful"
   exit 0
 fi
 
@@ -545,7 +545,7 @@ fi
 if [ ! -z \${UPGRADE} ]; then
   echo "Upgrading eic-shell..."
   docker pull $IMG || exit 1
-  echo "eic-shell upgrade sucessful"
+  echo "eic-shell upgrade successful"
   exit 0
 fi
 EOF
@@ -608,5 +608,5 @@ case ${OS} in
 esac
 
 popd
-echo "Environment setup succesfull"
+echo "Environment setup successful"
 echo "You can start the development environment by running './eic-shell'"
